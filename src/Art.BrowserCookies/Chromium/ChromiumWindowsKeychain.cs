@@ -27,6 +27,9 @@ internal class ChromiumWindowsKeychain : IChromiumKeychain
     private static readonly byte[] s_v20EKey3 =
         Convert.FromHexString("ccf8a1cec56605b8517552ba1a2d061c03a29e90274fb2fcf59ba4b75c392390");
 
+    private static readonly byte[] s_v20EKey4 =
+        Convert.FromHexString("208a6da7114a44e6b463114bd9da397e939adefedbf4588117926b0f2c503158");
+
     private readonly AesGcm _aes10;
     private readonly AesGcm _aes20;
     private bool _disposed;
@@ -57,7 +60,8 @@ internal class ChromiumWindowsKeychain : IChromiumKeychain
                 var main = keySpan;
                 keySpan = keySpan[len2..];
                 Debug.Assert(keySpan.Length == 0);
-                switch (main[0])
+                byte keyVersion = main[0];
+                switch (keyVersion)
                 {
                     case 1:
                         {
@@ -89,8 +93,24 @@ internal class ChromiumWindowsKeychain : IChromiumKeychain
                             _aes20 = new AesGcm(target, AeadTagBytes);
                             break;
                         }
+                    case 4:
+                        {
+                            byte[] xKey = ProtectedDataLite.DecryptBufferWithKey(main[1..][..32].ToArray(), "Google Chromekey2", null);
+                            if (xKey.Length != 32)
+                            {
+                                throw new IOException($"Failed to decrypt: expected length 32, got {xKey.Length}");
+                            }
+                            for (int i = 0; i < xKey.Length; i++)
+                            {
+                                xKey[i] ^= s_v20EKey4[i];
+                            }
+                            byte[] target = new byte[32];
+                            DecryptGcm(keyV20.AsSpan()[^60..], target, new AesGcm(xKey, AeadTagBytes));
+                            _aes20 = new AesGcm(target, AeadTagBytes);
+                            break;
+                        }
                     default:
-                        throw new NotSupportedException();
+                        throw new NotSupportedException($"Key version {keyVersion} is not currently supported");
                 }
 
                 break;
