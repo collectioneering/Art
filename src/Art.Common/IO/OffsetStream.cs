@@ -23,6 +23,7 @@ public class OffsetStream : Stream
     private readonly Stream _baseStream;
     private readonly long _offset;
     private long _position;
+    private readonly Lock _lock = new();
 
     /// <summary>
     /// Creates a proxy from the current position.
@@ -69,13 +70,24 @@ public class OffsetStream : Stream
     /// <inheritdoc />
     public override int Read(byte[] buffer, int offset, int count)
     {
-        if (Isolate && _offset + _position != _baseStream.Position)
+        if (Isolate)
         {
-            _baseStream.Seek(_offset + _position, SeekOrigin.Begin);
+            lock (_lock)
+            {
+                if (_offset + _position != _baseStream.Position)
+                {
+                    _baseStream.Seek(_offset + _position, SeekOrigin.Begin);
+                }
+                int read = _baseStream.Read(buffer, offset, count);
+                _position += read;
+                return read;
+            }
         }
-        int read = _baseStream.Read(buffer, offset, count);
-        _position += read;
-        return read;
+        {
+            int read = _baseStream.Read(buffer, offset, count);
+            _position += read;
+            return read;
+        }
     }
 
     /// <inheritdoc />
@@ -85,14 +97,23 @@ public class OffsetStream : Stream
         {
             throw new NotSupportedException();
         }
-        if (!Isolate && origin == SeekOrigin.Current)
+        if (Isolate)
         {
-            return _position = _baseStream.Seek(offset, SeekOrigin.Begin) - _offset;
+            lock (_lock)
+            {
+                return _position = origin switch
+                {
+                    SeekOrigin.Begin => _baseStream.Seek(_offset + offset, SeekOrigin.Begin),
+                    SeekOrigin.Current => _baseStream.Seek(_offset + _position + offset, SeekOrigin.Begin),
+                    SeekOrigin.End => _baseStream.Seek(_baseStream.Length + offset, SeekOrigin.End),
+                    _ => throw new ArgumentOutOfRangeException(nameof(origin))
+                } - _offset;
+            }
         }
         return _position = origin switch
         {
             SeekOrigin.Begin => _baseStream.Seek(_offset + offset, SeekOrigin.Begin),
-            SeekOrigin.Current => _baseStream.Seek(_offset + _position + offset, SeekOrigin.Begin),
+            SeekOrigin.Current => _baseStream.Seek(offset, SeekOrigin.Current),
             SeekOrigin.End => _baseStream.Seek(_baseStream.Length + offset, SeekOrigin.End),
             _ => throw new ArgumentOutOfRangeException(nameof(origin))
         } - _offset;
@@ -105,18 +126,40 @@ public class OffsetStream : Stream
         {
             throw new ArgumentException("Length cannot be negative");
         }
-        _baseStream.SetLength(_offset + value);
-        _position = Math.Min(_baseStream.Length - _offset, _position);
+        if (Isolate)
+        {
+            lock (_lock)
+            {
+                _baseStream.SetLength(_offset + value);
+                _position = Math.Min(_baseStream.Length - _offset, _position);
+            }
+        }
+        else
+        {
+            _baseStream.SetLength(_offset + value);
+            _position = Math.Min(_baseStream.Length - _offset, _position);
+        }
     }
 
     /// <inheritdoc />
     public override void Write(byte[] buffer, int offset, int count)
     {
-        if (Isolate && _offset + _position != _baseStream.Position)
+        if (Isolate)
         {
-            _baseStream.Seek(_offset + _position, SeekOrigin.Begin);
+            lock (_lock)
+            {
+                if (_offset + _position != _baseStream.Position)
+                {
+                    _baseStream.Seek(_offset + _position, SeekOrigin.Begin);
+                }
+                _baseStream.Write(buffer, offset, count);
+                _position += count;
+            }
         }
-        _baseStream.Write(buffer, offset, count);
-        _position += count;
+        else
+        {
+            _baseStream.Write(buffer, offset, count);
+            _position += count;
+        }
     }
 }

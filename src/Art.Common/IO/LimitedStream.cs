@@ -35,6 +35,7 @@ public class LimitedStream : Stream
     private long _position;
     private long _length;
     private long _maxLength;
+    private readonly Lock _lock = new();
 
     /// <summary>
     /// Creates a limited-range proxy from the current position with a specified length.
@@ -84,14 +85,26 @@ public class LimitedStream : Stream
     /// <inheritdoc />
     public override int Read(byte[] buffer, int offset, int count)
     {
-        if (Isolate && _offset + _position != _baseStream.Position)
+        if (Isolate)
         {
-            _baseStream.Seek(_offset + _position, SeekOrigin.Begin);
+            lock (_lock)
+            {
+                if (_offset + _position != _baseStream.Position)
+                {
+                    _baseStream.Seek(_offset + _position, SeekOrigin.Begin);
+                }
+                int read = _baseStream.Read(buffer, offset,
+                    (int)(Math.Min(_length, _position + count) - _position));
+                _position += read;
+                return read;
+            }
         }
-        int read = _baseStream.Read(buffer, offset,
-            (int)(Math.Min(_length, _position + count) - _position));
-        _position += read;
-        return read;
+        {
+            int read = _baseStream.Read(buffer, offset,
+                (int)(Math.Min(_length, _position + count) - _position));
+            _position += read;
+            return read;
+        }
     }
 
     /// <inheritdoc />
@@ -101,14 +114,23 @@ public class LimitedStream : Stream
         {
             throw new NotSupportedException();
         }
-        if (!Isolate && origin == SeekOrigin.Current)
+        if (Isolate)
         {
-            return _position = _baseStream.Seek(offset, SeekOrigin.Begin) - _offset;
+            lock (_lock)
+            {
+                return _position = origin switch
+                {
+                    SeekOrigin.Begin => _baseStream.Seek(_offset + offset, SeekOrigin.Begin),
+                    SeekOrigin.Current => _baseStream.Seek(_offset + _position + offset, SeekOrigin.Begin),
+                    SeekOrigin.End => _baseStream.Seek(_offset + _length - _baseStream.Length + offset, SeekOrigin.End),
+                    _ => throw new ArgumentOutOfRangeException(nameof(origin))
+                } - _offset;
+            }
         }
         return _position = origin switch
         {
             SeekOrigin.Begin => _baseStream.Seek(_offset + offset, SeekOrigin.Begin),
-            SeekOrigin.Current => _baseStream.Seek(_offset + _position + offset, SeekOrigin.Begin),
+            SeekOrigin.Current => _baseStream.Seek(offset, SeekOrigin.Current),
             SeekOrigin.End => _baseStream.Seek(_offset + _length - _baseStream.Length + offset, SeekOrigin.End),
             _ => throw new ArgumentOutOfRangeException(nameof(origin))
         } - _offset;
@@ -126,24 +148,49 @@ public class LimitedStream : Stream
             throw new ArgumentException(
                 $"Cannot set length to {value}, max allowed length {_maxLength} self offset {_offset}");
         }
-        if (_baseStream.CanSeek && _offset + value > _baseStream.Length)
+        if (Isolate)
         {
-            throw new ArgumentException(
-                $"Cannot set length to {value}, base stream length {_baseStream.Length} self offset {_offset}");
+            lock (_lock)
+            {
+                if (_baseStream.CanSeek && _offset + value > _baseStream.Length)
+                {
+                    throw new ArgumentException(
+                        $"Cannot set length to {value}, base stream length {_baseStream.Length} self offset {_offset}");
+                }
+                _length = value;
+                _position = Math.Min(_length, _position);
+            }
         }
-        _length = value;
-        _position = Math.Min(_length, _position);
+        else
+        {
+            if (_baseStream.CanSeek && _offset + value > _baseStream.Length)
+            {
+                throw new ArgumentException(
+                    $"Cannot set length to {value}, base stream length {_baseStream.Length} self offset {_offset}");
+            }
+            _length = value;
+            _position = Math.Min(_length, _position);
+        }
     }
 
     /// <inheritdoc />
     public override void Write(byte[] buffer, int offset, int count)
     {
-        if (Isolate && _offset + _position != _baseStream.Position)
+        if (Isolate)
         {
-            _baseStream.Seek(_offset + _position, SeekOrigin.Begin);
+            if (_offset + _position != _baseStream.Position)
+            {
+                _baseStream.Seek(_offset + _position, SeekOrigin.Begin);
+            }
+            int write = (int)(Math.Min(_length, _position + count) - _position);
+            _baseStream.Write(buffer, offset, write);
+            _position += write;
         }
-        int write = (int)(Math.Min(_length, _position + count) - _position);
-        _baseStream.Write(buffer, offset, write);
-        _position += write;
+        else
+        {
+            int write = (int)(Math.Min(_length, _position + count) - _position);
+            _baseStream.Write(buffer, offset, write);
+            _position += write;
+        }
     }
 }
