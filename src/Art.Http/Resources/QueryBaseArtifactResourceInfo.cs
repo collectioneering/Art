@@ -1,7 +1,4 @@
-﻿using System.Text.RegularExpressions;
-using System.Web;
-
-namespace Art.Http.Resources;
+﻿namespace Art.Http.Resources;
 
 /// <summary>
 /// Provides artifact information.
@@ -14,7 +11,7 @@ namespace Art.Http.Resources;
 /// <param name="Checksum">Checksum.</param>
 /// <param name="DynamicFileNameFunction">Function to use for transforming retrieved filename.</param>
 /// <param name="ContentLength">Content length.</param>
-public partial record QueryBaseArtifactResourceInfo(
+public record QueryBaseArtifactResourceInfo(
     ArtifactResourceKey Key,
     string? ContentType = "application/octet-stream",
     DateTimeOffset? Updated = null,
@@ -25,13 +22,6 @@ public partial record QueryBaseArtifactResourceInfo(
     long? ContentLength = null)
     : ArtifactResourceInfo(Key, ContentType, Updated, Retrieved, Version, Checksum)
 {
-    [GeneratedRegex(@"^attachment; filename\*=UTF-8''(?<nameUrlEncoded>\S+)$")]
-    private static partial Regex GetContentDispositionRegex();
-
-
-    [GeneratedRegex("""^attachment; filename="(?<name>\S+)"$""")]
-    private static partial Regex GetContentDispositionRegexAlternate();
-
     /// <summary>
     /// Gets this instance modified with metadata from specified response.
     /// </summary>
@@ -48,17 +38,9 @@ public partial record QueryBaseArtifactResourceInfo(
         long? contentLength = response.Content.Headers.ContentLength;
         string? fileName = null;
         if (DynamicFileNameFunction != null
-            && response.Content.Headers.TryGetValues("Content-Disposition", out var contentDispositionValues)
-            && contentDispositionValues.LastOrDefault() is { } contentDispositionValue)
+            && ArtHttpUtility.TryGetFilenameFromContentHeaders(response.Content.Headers, out string? newFileName))
         {
-            if (GetContentDispositionRegex().Match(contentDispositionValue) is { Success: true } fileNameMatch)
-            {
-                fileName = DynamicFileNameFunction(HttpUtility.UrlDecode(fileNameMatch.Groups["nameUrlEncoded"].Value));
-            }
-            else if (GetContentDispositionRegexAlternate().Match(contentDispositionValue) is { Success: true } fileNameMatchAlternate)
-            {
-                fileName = DynamicFileNameFunction(fileNameMatchAlternate.Groups["name"].Value);
-            }
+            fileName = DynamicFileNameFunction(newFileName);
         }
         ArtifactResourceKey key = fileName != null ? Key with { File = fileName } : Key;
         return this with
