@@ -34,6 +34,7 @@ public class LimitedStream : Stream
     private readonly long _offset;
     private long _position;
     private long _length;
+    private long _maxLength;
 
     /// <summary>
     /// Creates a limited-range proxy from the current position with a specified length.
@@ -55,6 +56,7 @@ public class LimitedStream : Stream
             _offset = baseStream.Position;
         }
         _length = length;
+        _maxLength = length;
     }
 
     /// <inheritdoc />
@@ -119,7 +121,12 @@ public class LimitedStream : Stream
         {
             throw new ArgumentException("Length cannot be negative");
         }
-        if (_baseStream.CanSeek && _offset + _length > _baseStream.Length)
+        if (value > _maxLength)
+        {
+            throw new ArgumentException(
+                $"Cannot set length to {value}, max allowed length {_maxLength} self offset {_offset}");
+        }
+        if (_baseStream.CanSeek && _offset + value > _baseStream.Length)
         {
             throw new ArgumentException(
                 $"Cannot set length to {value}, base stream length {_baseStream.Length} self offset {_offset}");
